@@ -32,6 +32,173 @@ load_dotenv()
 # =============================================================================
 # Your code: add imports, constants and helper functions here.
 # =============================================================================
+#
+# Design, in one paragraph.  Every document is parsed the same way: the header gives the
+# company, the document type and the fiscal year, then the body is walked in order and cut
+# into chunks that never mix two tables and never split a table row.  A table becomes one
+# line per row ("Revenue | 2025: 2,710.4 | 2024: 2,629.1") plus a short header that repeats
+# the company, the year, the section and the caption, so a chunk is self-describing even
+# when it is the only chunk the generator sees.  Retrieval is metadata first, BM25 second:
+# parse_query turns the question into (companies, year, doc type), the year is widened to
+# the two annual reports that can hold it (the FY2024 report shows 2024 and 2023), and BM25
+# only ranks inside the surviving slice.  Two companies mean two separate rankings, so a
+# comparison always gets a chunk for each side.  Abstention is decided before ranking: an
+# unknown company, a year no report covers, or a term the corpus never uses all mean [].
+
+import math
+import unicodedata
+from collections import Counter
+
+from bs4 import BeautifulSoup
+
+
+def _flag(name: str, default: str) -> str:
+    """One switch per row of the ablation table (Task 5).  The defaults are what we submit."""
+    return os.environ.get("HW4_" + name.upper(), default)
+
+
+CONFIG = {
+    # Task 1.1 / 1.2
+    "table_text": _flag("table_text", "rich"),     # rich | naive (get_text)
+    "chunking": _flag("chunking", "row"),          # row | table | naive (recursive splitter)
+    "header": _flag("header", "on") == "on",       # contextual header on every chunk
+    # Task 2 / 3
+    "parse": _flag("parse", "on") == "on",         # use parse_query for metadata filtering
+    "year_window": _flag("year_window", "on") == "on",  # the two annual reports that can hold a year
+    "expand": _flag("expand", "on") == "on",       # synonym expansion of the query
+    "per_company": _flag("per_company", "on") == "on",  # one ranking per company
+    "abstain": _flag("abstain", "on") == "on",     # return [] when the corpus cannot answer
+}
+
+MAX_LINE_CHARS = 400
+MAX_CHUNK_CHARS = 1500
+MAX_RETRIEVED = 5
+
+DOC_TYPES = ("annual_report", "earnings_call", "research_report")
+DOC_KIND = {"annual_report": "annual report", "earnings_call": "earnings call",
+            "research_report": "research report"}
+LEGAL = {"inc", "corp", "corporation", "ltd", "limited", "plc", "llc", "co"}
+
+# Words that carry no information about *what* is being looked up.
+STOP = set("""
+a an the of in on at to for from by with without and or but if then than that this these those
+it its is are was were be been being do does did done have has had having not no nor so such
+what which who whom whose how much many when where why also as per into over under about
+company companies group usd million millions billion percent pct fy year years end date reported
+according said say says stated one two three four five six seven eight nine ten first second third
+fourth quarter q1 q2 q3 q4 full
+""".split())
+
+# Question verbs and comparatives: they describe the question, not the fact it asks for.
+GENERIC = set("""
+guide guided guiding announce announced announces set sets give gives gave given generate generated
+generates earn earned earns hold held holds spend spent spends include includes included disclose
+disclosed discloses expect expects expected name named serves serve serving make made makes become
+became change changed changes appoint appointed remain remains increase increased decrease decreased
+grow grew grown high higher highest large larger largest more most less least same other others any
+all each both either neither ask asked asks take took taken see seen show shown during within
+between among across own owns owned forecast forecasted estimates
+""".split())
+
+# Synonyms the corpus may use instead of the word in the question.
+SYNONYMS = {
+    "headcount": ("employee", "employees", "people", "staff"),
+    "employees": ("employee", "people", "staff", "headcount"),
+    "staff": ("employee", "employees", "people"),
+    "borrowing": ("borrowings", "debt", "loan", "loans"),
+    "borrowings": ("borrowing", "debt", "loans"),
+    "debt": ("borrowing", "borrowings", "loans"),
+    "turnover": ("revenue", "sales"),
+    "sales": ("revenue", "turnover"),
+    "profit": ("income", "earnings"),
+    "earnings": ("income", "profit"),
+    "capex": ("capital", "expenditure", "purchases"),
+    "city": ("headquarter", "headquarters", "based", "located"),
+    "headquartered": ("headquarter", "headquarters", "based", "located", "city"),
+    "forecast": ("estimate", "estimates", "expect", "expected", "guide", "guidance"),
+    "estimate": ("forecast", "guidance", "expect"),
+    "guidance": ("guide", "expect", "forecast", "estimate"),
+    "repurchase": ("buyback", "repurchases", "programme"),
+    "rating": ("recommendation", "rating"),
+    "firm": ("auditor", "audited", "audit", "accounting"),
+    "auditor": ("firm", "audited", "audit", "accounting"),
+}
+
+# A company name never ends in one of these; a broker's name usually does.
+BROKER_TAIL = {"securities", "capital", "research", "partners", "brokers", "brokerage",
+               "investments", "markets", "advisors", "analysts", "bank"}
+
+# Capitalised words that are never a company name on their own.
+NONENTITY = set("""
+chief financial executive officer officers counsel audit committee board director chair independent
+senior vice president head investor relations results review fourth quarter full year annual report
+equity research securities capital investment rating target price share shares revenue growth
+management guidance company companies usd millions percent january february march april may june
+july august september october november december single largest total net gross operating income
+cash equivalents assets liabilities borrowings employee employees receivables inventories segment
+segments region regions asia pacific americas europe middle east africa bakery intermodal midstream
+upstream renewables discussion analysis statements governance risk factors business overview letter
+shareholders notes corporate quarterly fiscal call conference transcript earnings
+""".split())
+
+CAP_RUN = re.compile(r"\b[A-Z][A-Za-z&.\-]*(?:\s+(?:[A-Z][A-Za-z&.\-]*|of|the|and|&))+")
+
+
+# --------------------------------------------------------------------------- small helpers
+
+def _squash(text) -> str:
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(text))).strip().casefold()
+
+
+def _clean(text) -> str:
+    return re.sub(r"\s+", " ", str(text)).strip()
+
+
+def _stem(word: str) -> str:
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 4 and word.endswith("ses"):
+        return word[:-2]
+    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        return word[:-1]
+    return word
+
+
+def _tokens(text: str) -> list[str]:
+    """Lower-case words without digits (years live in the metadata, not in the index)."""
+    words = re.findall(r"[a-z]+", unicodedata.normalize("NFKC", str(text)).lower())
+    return [_stem(w) for w in words if w not in STOP and len(w) > 1]
+
+
+def _company_key(name) -> str:
+    """'Northgate Robotics Inc.' -> 'northgate robotics'."""
+    words = re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKC", str(name)).lower())
+    return " ".join(w for w in words if w not in LEGAL)
+
+
+def _drop(terms: list[str], text: str) -> None:
+    for token in _tokens(text):
+        while token in terms:
+            terms.remove(token)
+
+
+# --------------------------------------------------------------------------- Task 1.1
+
+def _cells(row):
+    return [c for c in row.find_all(["td", "th"], recursive=False)]
+
+
+def _table_rows(table):
+    rows = []
+    for tr in table.find_all("tr"):
+        cells = []
+        for cell in _cells(tr):
+            cells.append({"text": _clean(cell.get_text(" ", strip=True)),
+                          "th": cell.name == "th",
+                          "colspan": int(cell.get("colspan") or 1)})
+        if cells:
+            rows.append(cells)
+    return rows
 
 
 def table_to_text(table_html: str) -> str:
@@ -42,8 +209,88 @@ def table_to_text(table_html: str) -> str:
     every cell unchanged, and include the caption (it holds the unit) in the output. Do not call the
     LLM here.
     """
-    ### YOUR CODE HERE
-    return ""
+    soup = BeautifulSoup(table_html, "lxml")
+    table = soup.find("table")
+    if table is None:
+        return _clean(soup.get_text(" ", strip=True))       # a fragment that is not a table
+    if CONFIG["table_text"] == "naive":
+        return _clean(soup.get_text(" ", strip=True))
+
+    caption = _clean(table.caption.get_text(" ", strip=True)) if table.caption else ""
+    rows = _table_rows(table)
+
+    # leading rows made only of header cells are the column headers; everything else is a body row
+    header_rows, body_rows, in_body = [], [], False
+    for cells in rows:
+        if not in_body and all(c["th"] for c in cells) and len(cells) > 1:
+            header_rows.append(cells)
+            continue
+        in_body = True
+        body_rows.append(cells)
+
+    columns: list[str] = []
+    for cells in header_rows:
+        line = []
+        for cell in cells:
+            line.extend([cell["text"]] * cell["colspan"])
+        columns = line
+    width = max([len(columns)] + [sum(c["colspan"] for c in r) for r in body_rows] or [0])
+
+    out = [caption] if caption else []
+    for cells in body_rows:
+        # a section row ("Assets", "Current liabilities") spans the table and labels no value
+        if len(cells) == 1 and cells[0]["colspan"] >= max(width, 2):
+            out.append(cells[0]["text"])
+            continue
+        label = cells[0]["text"]
+        values, col = [], 1
+        for cell in cells[1:]:
+            head = columns[col] if col < len(columns) else ""
+            if cell["text"]:
+                values.append(f"{head}: {cell['text']}" if head else cell["text"])
+            col += cell["colspan"]
+        line = " | ".join([label] + values) if values else label
+        if len(line) <= MAX_LINE_CHARS:
+            out.append(line)
+        else:                                   # too long: one line per column, label repeated
+            out.extend(f"{label} | {value}" for value in values)
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------------------- Task 1.2
+
+def _document_head(soup) -> tuple[str, str, int | None]:
+    """(company, doc type, fiscal year) from the first lines of the document."""
+    headline = soup.find("h1")
+    headline = _clean(headline.get_text(" ", strip=True)) if headline else ""
+    company = re.sub(r"\s*\([A-Za-z0-9.:\s]+\)\s*$", "", headline).strip()
+    head = _clean(soup.get_text(" ", strip=True))[:1500]
+    if re.search(r"Earnings Conference Call", head):
+        doc_type = "earnings_call"
+    elif re.search(r"Equity Research|results review", head):
+        doc_type = "research_report"
+    else:
+        doc_type = "annual_report"
+    year = None
+    for pattern in (r"Full Year (\d{4})", r"Annual Report (\d{4})",
+                    r"FY(\d{4}) results review", r"year ended 31 December (\d{4})"):
+        found = re.search(pattern, head)
+        if found:
+            year = int(found.group(1))
+            break
+    return company, doc_type, year
+
+
+GAZETTEER: dict[str, dict] = {"companies": {}, "brokers": set()}
+
+
+def _naive_chunks(html: str, prefix: str) -> list[str]:
+    """B0 (Task 5): the tutorial's recipe, get_text() and a recursive character splitter."""
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+    text = _clean(BeautifulSoup(html, "lxml").get_text(" ", strip=True))
+    splitter = RecursiveCharacterTextSplitter(chunk_size=1100, chunk_overlap=100)
+    return [f"{prefix}\n{piece}" for piece in splitter.split_text(text)]
 
 
 def chunk_document(file_name: str, html: str) -> list[Document]:
@@ -52,17 +299,175 @@ def chunk_document(file_name: str, html: str) -> list[Document]:
     Every chunk needs the metadata "source" (= file_name), "company", "fiscal_year" (an int) and
     "doc_type" (one of DOC_TYPES). Do not call the LLM here.
     """
-    ### YOUR CODE HERE
-    return []
+    soup = BeautifulSoup(html, "lxml")
+    company, doc_type, year = _document_head(soup)
+    year = year if year is not None else 2025
+    prefix = f"{company} | FY{year} {DOC_KIND[doc_type]}"
+    GAZETTEER["companies"].setdefault(_company_key(company), company)
+    for found in re.finditer(r"([A-Z][\w&.\-]*(?: [A-Z][\w&.\-]*){0,3}) \| Equity Research", soup.get_text("\n")):
+        GAZETTEER["brokers"].add(found.group(1).strip())
 
+    meta = {"source": file_name, "company": company, "fiscal_year": year, "doc_type": doc_type}
+
+    if CONFIG["chunking"] == "naive":
+        return [Document(page_content=text, metadata=dict(meta, section="", table=""))
+                for text in _naive_chunks(html, prefix)]
+
+    for tag in soup(["nav", "style", "script"]):
+        tag.decompose()
+    body = soup.body or soup
+
+    made: list[tuple[str, str, str]] = []       # (text, section, table caption)
+    buffer: list[str] = []
+    section = ""
+
+    def flush():
+        if buffer:
+            made.append((f"{prefix} | section: {section}\n" + "\n".join(buffer), section, ""))
+            buffer.clear()
+
+    for element in body.find_all(["h1", "h2", "h3", "p", "ul", "ol", "table"]):
+        if element.find_parent("table"):
+            continue
+        if element.name in ("h1", "h2", "h3"):
+            flush()
+            section = _clean(element.get_text(" ", strip=True))
+            continue
+        if element.name != "table":
+            text = _clean(element.get_text(" ", strip=True))
+            if not text:
+                continue
+            if buffer and sum(len(piece) for piece in buffer) + len(text) > 900:
+                flush()
+            buffer.append(text)
+            continue
+
+        flush()
+        lines = [line for line in table_to_text(str(element)).splitlines() if line.strip()]
+        if not lines:
+            continue
+        caption, rows = lines[0], lines[1:]
+        head = f"{prefix} | section: {section} | table: {caption}"
+        if CONFIG["chunking"] == "row" and rows:        # one chunk per table row
+            for row in rows:
+                made.append((f"{head}\n{row}", section, caption))
+        else:                                           # one table, split only if too long
+            body_text = "\n".join(rows) if rows else "\n".join(lines)
+            for start in range(0, len(body_text), 1100):
+                made.append((f"{head}\n{body_text[start:start + 1100]}", section, caption))
+    flush()
+
+    chunks = []
+    for text, title, caption in made:
+        if not CONFIG["header"]:
+            text = text.split("\n", 1)[1] if "\n" in text else text
+        if len(text) > MAX_CHUNK_CHARS:         # the split above keeps this rare, but be safe
+            for start in range(0, len(text), MAX_CHUNK_CHARS):
+                chunks.append(Document(page_content=text[start:start + MAX_CHUNK_CHARS],
+                                       metadata=dict(meta, section=title, table=caption)))
+            continue
+        chunks.append(Document(page_content=text, metadata=dict(meta, section=title, table=caption)))
+    return chunks
+
+
+# --------------------------------------------------------------------------- Task 2.2
 
 def parse_query(question: str) -> dict:
     """Task 2.2: {"companies": [names], "fiscal_year": int or None, "doc_type": one of DOC_TYPES}.
 
     The rules for each field are under Task 2.2 in the handout. You may use make_llm() here.
     """
-    ### YOUR CODE HERE
-    return {}
+    text = unicodedata.normalize("NFKC", question)
+    low = text.lower()
+    known = GAZETTEER["companies"]
+    brokers = {_company_key(name) for name in GAZETTEER["brokers"]}
+
+    hits: list[tuple[int, int, str]] = []
+    spans: list[tuple[int, int]] = []
+    for key, display in known.items():
+        if not key:
+            continue
+        pattern = r"\b" + r"\s+".join(re.escape(word) for word in key.split()) + r"\b"
+        found = re.search(pattern, low)
+        if found:
+            hits.append((found.start(), found.end(), display))
+            spans.append(found.span())
+
+    # Names that are not in the corpus ("Halcyon Air Cargo", "Northgate Robotic Systems"):
+    # take the capitalised runs that no known company covers.
+    for found in CAP_RUN.finditer(text):
+        start, end = found.span()
+        if any(start < seen_end and seen_start < end for seen_start, seen_end in spans):
+            continue
+        words = found.group(0).split()
+        if words[0].lower() in {"which", "what", "who", "how", "on", "in", "the", "a", "and", "or"}:
+            words = words[1:]
+            if not words:
+                continue
+        words = [re.sub(r"[^a-z]", "", w.lower()) for w in words]
+        words = [w for w in words if w and w not in {"and", "of", "the", "for", "in", "on"}]
+        if not words or all(w in NONENTITY for w in words):
+            continue
+        if (len(words) == 1 and len(words[0]) <= 3) or words[-1] in BROKER_TAIL:
+            continue                                  # an acronym, or a broker rather than an issuer
+        name = " ".join(w.capitalize() for w in words)
+        if _company_key(name) in known or " ".join(words) in brokers:
+            continue
+        hits.append((start, end, text[start:end].strip()))
+        spans.append((start, end))
+
+    companies, seen = [], set()
+    for _, _, name in sorted(hits):
+        key = _company_key(name)
+        if key and key not in seen:
+            seen.add(key)
+            companies.append(name)
+
+    year = None
+    found = re.search(r"(?<!\d)(20\d{2})(?!\d)", text)
+    if found:
+        year = int(found.group(1))
+
+    if re.search(r"earnings call|fourth[- ]quarter|\bQ4\b|conference call", question, re.I):
+        doc_type = "earnings_call"
+    elif re.search(r"target price|investment rating|\brating\b|results review|\bforecast", question, re.I):
+        doc_type = "research_report"
+    else:
+        doc_type = "annual_report"
+
+    return {"companies": companies, "fiscal_year": year, "doc_type": doc_type}
+
+
+# --------------------------------------------------------------------------- Task 2: index
+
+class _BM25:
+    """Okapi BM25 over the chunks, with postings so a query only touches the candidate slice."""
+
+    def __init__(self, docs: list[list[str]], k1: float = 1.5, b: float = 0.75):
+        self.k1, self.b = k1, b
+        self.length = [len(doc) for doc in docs]
+        self.average = sum(self.length) / max(len(docs), 1)
+        self.postings: dict[str, list[tuple[int, int]]] = {}
+        document_frequency = Counter()
+        for i, doc in enumerate(docs):
+            for term, count in Counter(doc).items():
+                self.postings.setdefault(term, []).append((i, count))
+                document_frequency[term] += 1
+        n = max(len(docs), 1)
+        self.df = document_frequency
+        self.idf = {t: math.log(1 + (n - f + 0.5) / (f + 0.5)) for t, f in document_frequency.items()}
+
+    def score(self, terms, candidates) -> dict[int, float]:
+        out = dict.fromkeys(candidates, 0.0)
+        for term in set(terms):
+            idf = self.idf.get(term)
+            if idf is None:
+                continue
+            for i, count in self.postings.get(term, ()):
+                if i in out:
+                    out[i] += idf * count * (self.k1 + 1) / (
+                        count + self.k1 * (1 - self.b + self.b * self.length[i] / self.average))
+        return out
 
 
 def build_index(chunks: list[Document]) -> Any:
@@ -70,17 +475,109 @@ def build_index(chunks: list[Document]) -> Any:
 
     Return anything retrieve() needs: a BM25 or TF-IDF index, the chunks grouped by metadata, ...
     """
-    ### YOUR CODE HERE
-    return None
+    docs = [_tokens(chunk.page_content) for chunk in chunks]
+    by_company: dict[str, list[int]] = {}
+    for i, chunk in enumerate(chunks):
+        by_company.setdefault(_company_key(chunk.metadata.get("company", "")), []).append(i)
+    return {"chunks": chunks, "bm25": _BM25(docs), "by_company": by_company,
+            "term_sets": [set(doc) for doc in docs]}
 
+
+def _can_answer(index: dict, candidates: list[int], terms: list[str]) -> bool:
+    """False when the corpus cannot answer the question.
+
+    A term the corpus almost never uses (lobbying, churn, carbon offsets) has to appear in one of
+    the candidates, or next to one of its synonyms.  Frequent terms say nothing about whether this
+    particular figure is disclosed, so they are skipped.
+    """
+    bm25 = index["bm25"]
+    term_sets = index["term_sets"]
+    for term in set(terms):
+        if bm25.df.get(term, 0) > 2:
+            continue
+        options = {term} | set(SYNONYMS.get(term, ()))
+        if not any(options & term_sets[i] for i in candidates):
+            return False
+    return True
+
+
+# --------------------------------------------------------------------------- Tasks 2 and 3
 
 def retrieve(index: Any, question: str) -> list[Document]:
     """Tasks 2 and 3: at most MAX_RETRIEVED of the chunks given to build_index, best first.
 
     Return [] when the corpus cannot answer the question: the generator then answers NOT_FOUND.
     """
-    ### YOUR CODE HERE
-    return []
+    chunks = index["chunks"]
+    if not chunks:
+        return []
+    parsed = parse_query(question)
+    doc_type = parsed["doc_type"]
+    year = parsed["fiscal_year"]
+    keys = [_company_key(name) for name in parsed["companies"]]
+
+    if CONFIG["parse"]:
+        if keys and any(key not in index["by_company"] for key in keys):
+            return []                                 # a company the corpus does not have
+        pool = [i for key in keys for i in index["by_company"].get(key, [])] if keys \
+            else list(range(len(chunks)))
+        pool = [i for i in pool if chunks[i].metadata.get("doc_type") == doc_type]
+        if doc_type == "annual_report" and year is not None and CONFIG["year_window"]:
+            # an annual report for FY Y shows the columns Y and Y-1, so FY2023 lives in the
+            # FY2024 report and nowhere else
+            pool = [i for i in pool if chunks[i].metadata.get("fiscal_year") in {year, year + 1}]
+            if not pool:
+                return []                             # a year no report covers
+    else:
+        pool = list(range(len(chunks)))
+
+    if not pool:
+        return []
+
+    terms = _tokens(question)
+    if CONFIG["parse"]:
+        for found in CAP_RUN.finditer(question):      # a broker's name is not a fact to look up
+            if found.group(0).split()[-1].lower() in BROKER_TAIL:
+                _drop(terms, found.group(0))
+        for name in parsed["companies"]:
+            _drop(terms, name)                        # the metadata filter already used them
+        terms = [term for term in terms if term not in GENERIC]
+
+    if CONFIG["abstain"] and not _can_answer(index, pool, terms):
+        return []
+
+    query = list(terms)
+    if CONFIG["expand"]:
+        for term in terms:
+            query.extend(SYNONYMS.get(term, ()))
+    scores = index["bm25"].score(query, pool)
+
+    def order(i: int):
+        return (1 if chunks[i].metadata.get("fiscal_year") == year else 0, scores.get(i, 0.0))
+
+    def dedupe(ranked: list[int]) -> list[int]:
+        out, seen = [], set()
+        for i in ranked:
+            key = (chunks[i].metadata.get("source"), chunks[i].page_content)
+            if key not in seen:
+                seen.add(key)
+                out.append(i)
+        return out
+
+    if CONFIG["per_company"] and len(keys) >= 2:
+        # a comparison needs a chunk for each company: rank each side on its own, then interleave
+        sides = []
+        for key in keys:
+            mine = [i for i in pool if _company_key(chunks[i].metadata.get("company", "")) == key]
+            sides.append(dedupe(sorted(mine, key=order, reverse=True))[:3])
+        picked = []
+        for depth in range(3):
+            for side in sides:
+                if depth < len(side):
+                    picked.append(side[depth])
+        return [chunks[i] for i in dedupe(picked)[:MAX_RETRIEVED]]
+
+    return [chunks[i] for i in dedupe(sorted(pool, key=order, reverse=True))[:MAX_RETRIEVED]]
 
 
 # =============================================================================

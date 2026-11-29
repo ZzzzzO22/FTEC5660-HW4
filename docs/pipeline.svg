@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 420" width="1000" height="420" role="img" aria-label="Pipeline: parsing and chunking once, then per question a metadata filter, BM25 and an answerability check before the fixed generator">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#8A94A0"/>
+    </marker>
+  </defs>
+
+  <rect width="1000" height="420" fill="#FFFFFF"/>
+
+  <text x="20" y="26" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#8A94A0" letter-spacing="1.2">ONCE PER RUN</text>
+
+  <!-- band 1 -->
+  <g font-family="Helvetica, Arial, sans-serif">
+    <rect x="20" y="44" width="200" height="88" rx="7" fill="#F8F9FB" stroke="#CBD2DA"/>
+    <text x="120" y="76" text-anchor="middle" font-size="13.5" fill="#1F2933">40 HTML documents</text>
+    <text x="120" y="98" text-anchor="middle" font-size="10.5" fill="#6B7785">nav, headings, tables</text>
+    <text x="120" y="114" text-anchor="middle" font-size="10.5" fill="#6B7785">first lines name the company</text>
+
+    <rect x="260" y="44" width="210" height="88" rx="7" fill="#F8F9FB" stroke="#CBD2DA"/>
+    <text x="365" y="76" text-anchor="middle" font-size="13.5" fill="#1F2933">table_to_text</text>
+    <text x="365" y="98" text-anchor="middle" font-size="10.5" fill="#6B7785">one line per row, caption kept</text>
+    <text x="365" y="114" text-anchor="middle" font-size="9.5" fill="#6B7785">Revenue | 2025: 2,710.4 | 2024: 2,629.1</text>
+
+    <rect x="510" y="44" width="200" height="88" rx="7" fill="#F8F9FB" stroke="#CBD2DA"/>
+    <text x="610" y="76" text-anchor="middle" font-size="13.5" fill="#1F2933">chunk_document</text>
+    <text x="610" y="98" text-anchor="middle" font-size="10.5" fill="#6B7785">one chunk per table row</text>
+    <text x="610" y="114" text-anchor="middle" font-size="10.5" fill="#6B7785">+ company, year, section, caption</text>
+
+    <rect x="750" y="44" width="230" height="88" rx="7" fill="#F8F9FB" stroke="#CBD2DA"/>
+    <text x="865" y="76" text-anchor="middle" font-size="13.5" fill="#1F2933">build_index</text>
+    <text x="865" y="98" text-anchor="middle" font-size="10.5" fill="#6B7785">BM25 over 2,554 chunks</text>
+    <text x="865" y="114" text-anchor="middle" font-size="10.5" fill="#6B7785">postings, no embeddings</text>
+  </g>
+
+  <g stroke="#8A94A0" stroke-width="1.4" fill="none" marker-end="url(#arrow)">
+    <line x1="222" y1="88" x2="256" y2="88"/>
+    <line x1="472" y1="88" x2="506" y2="88"/>
+    <line x1="712" y1="88" x2="746" y2="88"/>
+  </g>
+
+  <text x="20" y="180" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#8A94A0" letter-spacing="1.2">PER QUESTION</text>
+
+  <!-- the index feeds the ranking step -->
+  <polyline points="865,132 865,160 494,160 494,195" fill="none" stroke="#8A94A0" stroke-width="1.2" stroke-dasharray="4 4" marker-end="url(#arrow)"/>
+  <text x="700" y="154" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#8A94A0">the index</text>
+
+  <!-- band 2 -->
+  <g font-family="Helvetica, Arial, sans-serif">
+    <rect x="20" y="195" width="120" height="96" rx="7" fill="#F8F9FB" stroke="#CBD2DA"/>
+    <text x="80" y="232" text-anchor="middle" font-size="12.5" fill="#1F2933">question</text>
+    <text x="80" y="252" text-anchor="middle" font-size="10" fill="#6B7785">plain English</text>
+
+    <rect x="158" y="195" width="120" height="96" rx="7" fill="#F8F9FB" stroke="#CBD2DA"/>
+    <text x="218" y="226" text-anchor="middle" font-size="12.5" fill="#1F2933">parse_query</text>
+    <text x="218" y="246" text-anchor="middle" font-size="10" fill="#6B7785">companies</text>
+    <text x="218" y="262" text-anchor="middle" font-size="10" fill="#6B7785">fiscal year</text>
+    <text x="218" y="278" text-anchor="middle" font-size="10" fill="#6B7785">doc type</text>
+
+    <rect x="296" y="195" width="120" height="96" rx="7" fill="#EEF3F8" stroke="#2F5D8A" stroke-width="2"/>
+    <text x="356" y="226" text-anchor="middle" font-size="12.5" fill="#1F3A5F">metadata filter</text>
+    <text x="356" y="246" text-anchor="middle" font-size="10" fill="#456">company</text>
+    <text x="356" y="262" text-anchor="middle" font-size="10" fill="#456">doc type</text>
+    <text x="356" y="278" text-anchor="middle" font-size="10" fill="#456">year, or year + 1</text>
+
+    <rect x="434" y="195" width="120" height="96" rx="7" fill="#F8F9FB" stroke="#CBD2DA"/>
+    <text x="494" y="232" text-anchor="middle" font-size="12.5" fill="#1F2933">BM25</text>
+    <text x="494" y="252" text-anchor="middle" font-size="10" fill="#6B7785">inside that slice</text>
+    <text x="494" y="268" text-anchor="middle" font-size="10" fill="#6B7785">one ranking per company</text>
+
+    <rect x="572" y="195" width="120" height="96" rx="7" fill="#FBF1F1" stroke="#A61C22" stroke-width="2"/>
+    <text x="632" y="226" text-anchor="middle" font-size="12.5" fill="#7A1519">can the corpus</text>
+    <text x="632" y="242" text-anchor="middle" font-size="12.5" fill="#7A1519">answer this?</text>
+    <text x="632" y="264" text-anchor="middle" font-size="10" fill="#8A5A5C">known company,</text>
+    <text x="632" y="278" text-anchor="middle" font-size="10" fill="#8A5A5C">covered year, term seen</text>
+
+    <rect x="710" y="195" width="120" height="96" rx="7" fill="#F8F9FB" stroke="#CBD2DA"/>
+    <text x="770" y="232" text-anchor="middle" font-size="12.5" fill="#1F2933">top 5</text>
+    <text x="770" y="252" text-anchor="middle" font-size="10" fill="#6B7785">deduplicated</text>
+
+    <rect x="848" y="195" width="120" height="96" rx="7" fill="#F8F9FB" stroke="#CBD2DA"/>
+    <text x="908" y="232" text-anchor="middle" font-size="12.5" fill="#1F2933">generator</text>
+    <text x="908" y="252" text-anchor="middle" font-size="10" fill="#6B7785">given, not mine</text>
+    <text x="908" y="268" text-anchor="middle" font-size="10" fill="#6B7785">answers or NOT_FOUND</text>
+  </g>
+
+  <g stroke="#8A94A0" stroke-width="1.4" fill="none" marker-end="url(#arrow)">
+    <line x1="142" y1="243" x2="154" y2="243"/>
+    <line x1="280" y1="243" x2="292" y2="243"/>
+    <line x1="418" y1="243" x2="430" y2="243"/>
+    <line x1="556" y1="243" x2="568" y2="243"/>
+    <line x1="694" y1="243" x2="706" y2="243"/>
+    <line x1="832" y1="243" x2="844" y2="243"/>
+  </g>
+
+
+  <!-- the no branch -->
+  <polyline points="632,291 632,330" fill="none" stroke="#A61C22" stroke-width="1.4" marker-end="url(#arrow)"/>
+  <text x="640" y="316" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#A61C22">no</text>
+  <rect x="532" y="334" width="200" height="42" rx="7" fill="#FBF1F1" stroke="#A61C22" stroke-dasharray="4 3"/>
+  <text x="632" y="360" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#7A1519">return []  →  NOT_FOUND</text>
+
+  <text x="20" y="404" font-family="Helvetica, Arial, sans-serif" font-size="10.5" fill="#8A94A0">The generator never sees a chunk that came from another document, and never sees one written by a model.</text>
+</svg>

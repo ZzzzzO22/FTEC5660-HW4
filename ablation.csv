@@ -1,0 +1,11 @@
+variant,change,tables,chunks,parse,recall,kept,rejected,accuracy,T1.1,T1.2,T2.1,T2.2,T2.3,T3,T4,total,seconds
+B0,"the tutorial's recipe: get_text(), recursive splitter, BM25 over the whole corpus",0.0%,100.0%,100.0%,89.1%,100.0%,0.0%,90.0%,0.0,7.0,5.0,10.0,14.67,0.0,18.0,54.67,7.1
+V1,"table_to_text instead of get_text(), so a value keeps its row and its column",100.0%,100.0%,100.0%,89.1%,100.0%,0.0%,90.0%,8.0,7.0,5.0,10.0,14.67,0.0,18.0,62.67,7.1
+V2,parse_query: keep only the company and the document type the question names,100.0%,100.0%,100.0%,97.8%,100.0%,35.7%,96.7%,8.0,7.0,5.0,10.0,15.0,3.57,19.33,67.9,6.5
+V3,widen the year to the two annual reports that can hold it (FY2023 lives in FY2024),100.0%,100.0%,100.0%,97.8%,100.0%,71.4%,98.3%,8.0,7.0,5.0,10.0,15.0,7.14,19.67,71.81,7.4
+V4,"one chunk per table instead of 1,100-character windows across everything",100.0%,100.0%,100.0%,95.7%,100.0%,71.4%,96.7%,8.0,7.0,5.0,10.0,15.0,7.14,19.33,71.47,6.1
+V5,one chunk per table row instead of one per table,100.0%,100.0%,100.0%,100.0%,100.0%,71.4%,100.0%,8.0,7.0,5.0,10.0,15.0,7.14,20.0,72.14,5.4
+V6,"a contextual header on every chunk: company, fiscal year, section, caption",100.0%,100.0%,100.0%,100.0%,100.0%,71.4%,100.0%,8.0,7.0,5.0,10.0,15.0,7.14,20.0,72.14,6.8
+V7,"one ranking per company, so a comparison gets a chunk for each side",100.0%,100.0%,100.0%,100.0%,100.0%,71.4%,100.0%,8.0,7.0,5.0,10.0,15.0,7.14,20.0,72.14,6.1
+V8,"synonym expansion of the query (borrowings/debt, headcount/employees, ...)",100.0%,100.0%,100.0%,100.0%,100.0%,71.4%,100.0%,8.0,7.0,5.0,10.0,15.0,7.14,20.0,72.14,6.7
+V9,abstention on a figure the corpus never mentions (the submitted configuration),100.0%,100.0%,100.0%,100.0%,100.0%,100.0%,100.0%,8.0,7.0,5.0,10.0,15.0,10.0,20.0,75.0,6.3
