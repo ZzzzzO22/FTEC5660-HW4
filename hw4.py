@@ -171,7 +171,7 @@ def _tokens(text: str) -> list[str]:
 
 
 def _company_key(name) -> str:
-    """'Northgate Robotics Inc.' -> 'northgate robotics'."""
+    """'Acme Robotics Inc.' -> 'acme robotics'."""
     words = re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKC", str(name)).lower())
     return " ".join(w for w in words if w not in LEGAL)
 
@@ -393,7 +393,7 @@ def parse_query(question: str) -> dict:
             hits.append((found.start(), found.end(), display))
             spans.append(found.span())
 
-    # Names that are not in the corpus ("Halcyon Air Cargo", "Northgate Robotic Systems"):
+    # A company the corpus does not have, e.g. two words of a known name plus a third word:
     # take the capitalised runs that no known company covers.
     for found in CAP_RUN.finditer(text):
         start, end = found.span()

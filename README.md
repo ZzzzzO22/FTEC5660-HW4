@@ -24,13 +24,25 @@ python ablation.py                          # the table below, about a minute
 | `docs/pipeline.svg` | the figure below |
 | `results.csv` | the run of the submitted configuration |
 
+Checks the handout makes, and where each one is kept:
+
+| Rule | Where it is kept |
+| --- | --- |
+| Only the five functions and the helpers above them | everything under *Provided code below* is byte-identical to the starter (diffed against upstream) |
+| No model call in `table_to_text` or `chunk_document` | `USAGE.llm_calls` is still 0 when Tasks 1.1 and 1.2 are scored |
+| No embedding model, no vector store | `build_index` is 40 lines of Okapi BM25 in the same file; `requirements.txt` is unchanged |
+| No hard-coded file names, companies, questions or answers | company, fiscal year and doc type are read from each document's first lines; the code names no company and no file |
+| The index must be built from the corpus it is given | no index file in the repo; `build_index` only ever sees the chunks it is handed |
+| A run from a fresh clone, inside 30 minutes | 5.9 s end to end (index 1.8 s, retrieval 0.1 s, the rest is the generator) |
+
+
 ## Homework 4 solution
 
 ### The pipeline
 
 ![the pipeline](docs/pipeline.svg)
 
-Every document is read the same way, in two passes. The first pass looks only at the top: the `<h1>`
+Six stages, in the order the handout lists them: parsing, chunking with metadata, the index, retrieval, and abstention. Every document is read the same way, in two passes. The first pass looks only at the top: the `<h1>`
 gives the company (with the ticker in brackets removed), and the next lines give the document type
 (`Annual Report 2025`, `Earnings Conference Call`, `FY2025 results review`) and the fiscal year, so
 the four required metadata fields come from the document itself and not from its file name. The
@@ -71,7 +83,7 @@ and that none of the candidates contains all return `[]`, which is the only way 
 | V8 | synonym expansion of the query | 100% | 100% | 100% | 71.4% | 100% | **72.14** |
 | V9 | abstain on a figure the corpus never mentions — **submitted** | 100% | 100% | 100% | 100% | 100% | **75.00** |
 
-Task 2.1 (5.00) and Task 2.2 (10.00) are identical in all ten rows: `parse_query` is rule-based from
+Each row is one `python hw4.py` run with exactly the switches that row sets, and `ablation_runs/results_V4.csv` is the `results.csv` of row V4, so any row can be checked against its own file. Task 2.1 (5.00) and Task 2.2 (10.00) are identical in all ten rows: `parse_query` is rule-based from
 the first version, it is graded whether or not `retrieve` uses it, and it gets all three fields on
 all sixty public questions.
 
