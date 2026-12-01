@@ -160,9 +160,8 @@ of a real desk with quarterly filings.
 
 ## Task 6: reflection on being useful when agents are everywhere
 
-The number I am proudest of this term is not 75 out of 75. It is 1.32.
-
-It came out of an experiment I nearly did not run. My ablation table said the contextual header was
+The number I am proudest of this term is not 75 out of 75. It is 1.32. It came out of an experiment
+I nearly did not run. My ablation table said the contextual header was
 worth nothing — eight rows, one component added per row, and the header moved the total by zero. I
 believed it, because I had built the table myself and the table is what the handout asks for. Then,
 for a different reason, I deleted the header from the finished pipeline to see what would break. Two
